@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useApi, useData } from '../store.jsx';
 import {
@@ -21,6 +21,8 @@ import {
   SEVERITIES,
 } from '../utils.js';
 
+const EVENT_PAGE_SIZE = 10;
+
 function toCsv(rows) {
   return rows
     .map((row) => row.map((value) => `"${String(value ?? '').replace(/"/g, '""')}"`).join(','))
@@ -32,6 +34,12 @@ export default function Reports() {
   const { refresh } = useData();
   const [resetting, setResetting] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [page, setPage] = useState(1);
+
+  // A new report payload (refresh, reset or simulation) starts at page 1.
+  useEffect(() => {
+    setPage(1);
+  }, [data]);
 
   function exportCsv() {
     if (!data) return;
@@ -61,7 +69,10 @@ export default function Reports() {
     link.click();
     link.remove();
     URL.revokeObjectURL(url);
-    setNotice({ tone: 'success', message: `Exported ${rows.length} events to CSV.` });
+    setNotice({
+      tone: 'success',
+      message: `Exported ${rows.length} events from ${data.period.start} to ${data.period.end}.`,
+    });
   }
 
   async function resetDataset() {
@@ -88,6 +99,15 @@ export default function Reports() {
   const { totals, severity, ruleBreakdown, eventTypes, topIps, history } = data;
   const maxType = Math.max(1, ...eventTypes.map((item) => item.total));
   const resolutionRate = percent(totals.resolvedAlerts, totals.alerts);
+
+  // Client-side pagination only: the API still returns every event in the
+  // reporting period, so the totals above and the CSV export stay independent
+  // of which page is displayed.
+  const pageCount = Math.max(1, Math.ceil(history.length / EVENT_PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount);
+  const pageStart = (currentPage - 1) * EVENT_PAGE_SIZE;
+  const pageRows = history.slice(pageStart, pageStart + EVENT_PAGE_SIZE);
+  const pageEnd = Math.min(pageStart + EVENT_PAGE_SIZE, history.length);
 
   return (
     <div className="stack">
@@ -258,7 +278,7 @@ export default function Reports() {
 
       <Card
         title="Event history"
-        subtitle={`Most recent ${history.length} events with their detection outcome`}
+        subtitle={`All ${history.length} events in the reporting period (${data.period.start} to ${data.period.end}) with their detection outcome`}
         bodyClass="flush"
       >
         <div className="table-wrap scroll-y">
@@ -275,7 +295,14 @@ export default function Reports() {
               </tr>
             </thead>
             <tbody>
-              {history.map((event) => {
+              {pageRows.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="muted small">
+                    No events were recorded in this reporting period.
+                  </td>
+                </tr>
+              )}
+              {pageRows.map((event) => {
                 const level = severityFromRank(event.severity_rank);
                 return (
                   <tr key={event.id}>
@@ -300,6 +327,35 @@ export default function Reports() {
               })}
             </tbody>
           </table>
+        </div>
+
+        <div className="table-foot">
+          <span className="muted small">
+            {history.length === 0
+              ? 'No events in the reporting period'
+              : `Showing ${pageStart + 1}\u2013${pageEnd} of ${history.length} events in the reporting period`}
+          </span>
+          <div className="pager">
+            <button
+              className="btn ghost sm"
+              type="button"
+              disabled={currentPage <= 1}
+              onClick={() => setPage(Math.max(1, currentPage - 1))}
+            >
+              Previous
+            </button>
+            <span className="mono small">
+              {currentPage} / {pageCount}
+            </span>
+            <button
+              className="btn ghost sm"
+              type="button"
+              disabled={currentPage >= pageCount}
+              onClick={() => setPage(Math.min(pageCount, currentPage + 1))}
+            >
+              Next
+            </button>
+          </div>
         </div>
       </Card>
 

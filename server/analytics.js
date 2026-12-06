@@ -5,10 +5,20 @@ import { RULES } from './detection.js';
 const FLAGGED = 'EXISTS (SELECT 1 FROM alerts a WHERE a.event_id = e.id)';
 const SEVERITY_RANK = `CASE a.severity WHEN 'HIGH' THEN 3 WHEN 'MEDIUM' THEN 2 WHEN 'LOW' THEN 1 ELSE 0 END`;
 
-export function alertSeveritySummary() {
-  const rows = db
-    .prepare('SELECT severity, status, COUNT(*) AS c FROM alerts GROUP BY severity, status')
-    .all();
+export function alertSeveritySummary({ since } = {}) {
+  const rows = since
+    ? db
+        .prepare(
+          `SELECT a.severity, a.status, COUNT(*) AS c
+             FROM alerts a
+             JOIN events e ON e.id = a.event_id
+            WHERE e.timestamp >= ?
+            GROUP BY a.severity, a.status`,
+        )
+        .all(since)
+    : db
+        .prepare('SELECT severity, status, COUNT(*) AS c FROM alerts GROUP BY severity, status')
+        .all();
   const summary = {
     HIGH: { total: 0, open: 0, resolved: 0 },
     MEDIUM: { total: 0, open: 0, resolved: 0 },
@@ -24,10 +34,18 @@ export function alertSeveritySummary() {
   return summary;
 }
 
-function timeline(days = 7) {
+const REPORT_DAYS = 7;
+
+/** First instant (UTC midnight) of the reporting window, `days` days wide. */
+function periodStart(days = REPORT_DAYS) {
   const start = new Date();
   start.setUTCHours(0, 0, 0, 0);
   start.setUTCDate(start.getUTCDate() - (days - 1));
+  return start;
+}
+
+function timeline(days = REPORT_DAYS) {
+  const start = periodStart(days);
 
   const rows = db
     .prepare(
@@ -142,22 +160,92 @@ export function buildStats() {
   };
 }
 
+/**
+ * Security report, scoped to the same seven-day window that the report
+ * displays. Every figure below (totals, severity, rule and IP breakdown,
+ * event history and CSV export) is derived from that one window so the
+ * headline count, the narrative and the history table always agree.
+ * The dashboard keeps its own all-time view via buildStats().
+ */
 export function buildReport() {
-  const stats = buildStats();
+  const series = timeline(REPORT_DAYS);
+  const since = `${series[0].date}T00:00:00.000Z`;
 
+  const totalsRow = db
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              COALESCE(SUM(CASE WHEN ${FLAGGED} THEN 1 ELSE 0 END), 0) AS suspicious
+         FROM events e
+        WHERE e.timestamp >= ?`,
+    )
+    .get(since);
+
+  const alertTotals = db
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              COALESCE(SUM(CASE WHEN a.status = 'OPEN' THEN 1 ELSE 0 END), 0) AS open,
+              COALESCE(SUM(CASE WHEN a.status = 'RESOLVED' THEN 1 ELSE 0 END), 0) AS resolved,
+              COALESCE(SUM(CASE WHEN a.severity = 'HIGH' AND a.status = 'OPEN' THEN 1 ELSE 0 END), 0) AS highOpen
+         FROM alerts a
+         JOIN events e ON e.id = a.event_id
+        WHERE e.timestamp >= ?`,
+    )
+    .get(since);
+
+  const eventTypes = db
+    .prepare(
+      `SELECT event_type AS type, COUNT(*) AS total
+         FROM events
+        WHERE timestamp >= ?
+        GROUP BY event_type
+        ORDER BY total DESC`,
+    )
+    .all(since);
+
+  const rules = db
+    .prepare(
+      `SELECT a.rule_id, a.rule_name, a.severity,
+              COUNT(*) AS total,
+              COALESCE(SUM(CASE WHEN a.status = 'OPEN' THEN 1 ELSE 0 END), 0) AS open
+         FROM alerts a
+         JOIN events e ON e.id = a.event_id
+        WHERE e.timestamp >= ?
+        GROUP BY a.rule_id
+        ORDER BY total DESC`,
+    )
+    .all(since);
+
+  const topIps = db
+    .prepare(
+      `SELECT e.ip,
+              COUNT(DISTINCT e.id) AS events,
+              COUNT(a.id) AS alerts,
+              COUNT(DISTINCT e.location) AS locations
+         FROM events e
+         LEFT JOIN alerts a ON a.event_id = e.id
+        WHERE e.timestamp >= ?
+        GROUP BY e.ip
+       HAVING alerts > 0
+        ORDER BY alerts DESC, events DESC
+        LIMIT 5`,
+    )
+    .all(since);
+
+  // No LIMIT: the history (and therefore the CSV export) carries every event
+  // in the reporting window, so its length always equals totals.events.
   const history = db
     .prepare(
       `SELECT e.*,
               (SELECT COUNT(*) FROM alerts a WHERE a.event_id = e.id) AS alert_count,
               (SELECT MAX(${SEVERITY_RANK}) FROM alerts a WHERE a.event_id = e.id) AS severity_rank
          FROM events e
-        ORDER BY e.timestamp DESC, e.id DESC
-        LIMIT 60`,
+        WHERE e.timestamp >= ?
+        ORDER BY e.timestamp DESC, e.id DESC`,
     )
-    .all();
+    .all(since);
 
   const ruleBreakdown = RULES.map((rule) => {
-    const row = stats.rules.find((entry) => entry.rule_id === rule.id);
+    const row = rules.find((entry) => entry.rule_id === rule.id);
     return {
       id: rule.id,
       name: rule.name,
@@ -168,15 +256,25 @@ export function buildReport() {
   });
 
   return {
-    totals: stats.totals,
-    severity: stats.severity,
-    eventTypes: stats.eventTypes,
-    topIps: stats.topIps,
+    totals: {
+      events: totalsRow.total,
+      normal: totalsRow.total - totalsRow.suspicious,
+      suspicious: totalsRow.suspicious,
+      alerts: alertTotals.total,
+      openAlerts: alertTotals.open,
+      resolvedAlerts: alertTotals.resolved,
+      criticalOpen: alertTotals.highOpen,
+    },
+    severity: alertSeveritySummary({ since }),
+    eventTypes,
+    topIps,
     ruleBreakdown,
     history,
     period: {
-      start: stats.timeline[0]?.date,
-      end: stats.timeline[stats.timeline.length - 1]?.date,
+      start: series[0].date,
+      end: series[series.length - 1].date,
+      days: REPORT_DAYS,
+      since,
     },
   };
 }
