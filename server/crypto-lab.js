@@ -128,7 +128,13 @@ function runAtRest(size, iterations) {
       decryptTotal += Number(decryptEnd - decryptStart) / 1e6;
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // A cleanup failure must never hide the original error. The response
+      // reports tempCleaned=false instead of throwing a second exception.
+      console.error('[crypto-lab] temporary directory cleanup failed');
+    }
     tempCleaned = !fs.existsSync(dir);
   }
 
@@ -181,6 +187,28 @@ function startEchoServer() {
       const { port } = server.address();
       resolve({ server, url: `http://127.0.0.1:${port}/echo` });
     });
+  });
+}
+
+/**
+ * Close the echo server without letting a lingering keep-alive socket block the
+ * benchmark forever (which would leave the run guard stuck on "already running").
+ */
+function stopEchoServer(server) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      server.closeAllConnections?.();
+      resolve();
+    }, 2000);
+    timer.unref?.();
+
+    server.close(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+
+    // Release idle keep-alive sockets so close() can complete promptly.
+    server.closeIdleConnections?.();
   });
 }
 
@@ -288,7 +316,7 @@ export async function runEncryptionLab() {
         inTransit.push(await runInTransit(size, ITERATIONS, url));
       }
     } finally {
-      await new Promise((resolve) => server.close(resolve));
+      await stopEchoServer(server);
     }
 
     return {
@@ -308,6 +336,7 @@ export async function runEncryptionLab() {
         'Every figure is measured on the local machine running this API. Results vary with CPU, disk and system load.',
         'Data at rest uses real files in the OS temporary directory; the files and the key are destroyed before the response is returned.',
         'Data in transit uses an in-process HTTP server bound to 127.0.0.1. It is a controlled loopback transfer, not TLS, not a real network and not a cloud provider.',
+        'Encryption and decryption times cover the AES-256-GCM operation only; file read/write and HTTP handling happen outside the timed region. Transfer time includes both the request upload and the echoed response.',
         'Integrity means the decrypted bytes matched the original payload (byte comparison plus SHA-256) and the GCM authentication tag verified.',
       ],
     };
