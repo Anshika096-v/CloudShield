@@ -17,6 +17,7 @@ const NAV_GROUPS = [
     label: 'Operate',
     items: [
       { to: '/simulation', label: 'Simulation Centre', icon: 'flask' },
+      { to: '/crypto-lab', label: 'Encryption Lab', icon: 'database' },
       { to: '/reports', label: 'Security Reports', icon: 'chart' },
       { to: '/about', label: 'Project Info', icon: 'info' },
     ],

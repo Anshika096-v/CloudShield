@@ -32,5 +32,6 @@ export const api = {
   runSimulation: (scenario) =>
     request('/simulations/run', { method: 'POST', body: JSON.stringify({ scenario }) }),
   report: () => request('/reports'),
+  cryptoLab: () => request('/crypto-lab/run', { method: 'POST', body: JSON.stringify({}) }),
   reset: () => request('/reset', { method: 'POST' }),
 };

@@ -10,6 +10,7 @@ import { listEvents, listAlerts, ruleStats, recentAlertsForRule } from './querie
 import { SCENARIOS, scenarioList, runScenario } from './simulations.js';
 import { RULES, FAILED_LOGIN_THRESHOLD, FAILED_LOGIN_WINDOW_MINUTES } from './detection.js';
 import { EVENT_TYPES, updateAlertStatus } from './pipeline.js';
+import { runEncryptionLab } from './crypto-lab.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.API_PORT) || 4000;
@@ -26,6 +27,10 @@ const wrap = (handler) => (req, res, next) => {
   } catch (error) {
     next(error);
   }
+};
+
+const asyncWrap = (handler) => (req, res, next) => {
+  Promise.resolve(handler(req, res, next)).catch(next);
 };
 
 app.get('/api/health', (req, res) => {
@@ -83,6 +88,12 @@ app.post('/api/simulations/run', wrap((req, res) => {
   const key = req.body?.scenario;
   if (!key) return res.status(400).json({ error: 'A scenario key is required' });
   res.json(runScenario(key));
+}));
+
+// Encryption performance lab. Runs real AES-256-GCM work and never touches
+// the security database, so it does not affect any existing metric.
+app.post('/api/crypto-lab/run', asyncWrap(async (req, res) => {
+  res.json(await runEncryptionLab());
 }));
 
 app.get('/api/reports', wrap((req, res) => {

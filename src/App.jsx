@@ -5,6 +5,7 @@ import Events from './pages/Events.jsx';
 import Detection from './pages/Detection.jsx';
 import Alerts from './pages/Alerts.jsx';
 import Simulation from './pages/Simulation.jsx';
+import CryptoLab from './pages/CryptoLab.jsx';
 import Reports from './pages/Reports.jsx';
 import About from './pages/About.jsx';
 import { DataProvider } from './store.jsx';
@@ -19,6 +20,7 @@ export default function App() {
           <Route path="detection" element={<Detection />} />
           <Route path="alerts" element={<Alerts />} />
           <Route path="simulation" element={<Simulation />} />
+          <Route path="crypto-lab" element={<CryptoLab />} />
           <Route path="reports" element={<Reports />} />
           <Route path="about" element={<About />} />
           <Route
